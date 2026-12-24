@@ -13,9 +13,13 @@
 .night{--paper:#121b32;--ink:#eef2f9;--sub:#aab7cd;--line:#334065;--red:#ff9270;--red-ink:#1a1420;--track:#2c3758;--focus:#a5ceff;--shade:0 10px 30px rgba(0,0,0,.45)}
 *{box-sizing:border-box}
 html,body{height:100%;margin:0;overflow:hidden;background:#8cc3dc;color:var(--ink);font:16px/1.4 'Gowun Dodum','Apple SD Gothic Neo','Malgun Gothic',sans-serif;-webkit-tap-highlight-color:transparent}
-#view{position:absolute;inset:0;width:100%;height:100%;display:block}
+/* --H: 화면 위에 떠 있는 주소창 뒤까지 포함한 높이 */
+:root{--H:100vh;--H:100lvh}
+@supports (-webkit-touch-callout:none){:root{--H:calc(100lvh + 80px)}} /* 아이폰 사파리는 주소창 아래까지 비친다 */
+html.night,.night body{background:#22386f}
+#view{position:absolute;left:0;top:0;width:100%;height:var(--H);display:block}
 /* 정지 그림은 아래로 여유 있게 그려 두고, 막대 높이(--up)만큼 올리고 비율에 맞게 옆으로(--side) 옮겨 3D 화면과 꼭 맞춘다 */
-#still{position:absolute;left:calc(50% + var(--side,0vh));top:calc(50% - var(--up,5vh));transform:translate(-50%,-40%);height:125%;min-width:100%;object-fit:cover;display:block}
+#still{position:absolute;left:calc(50% + var(--side,0vh));top:calc(var(--H)*.5 - var(--up,5vh));transform:translate(-50%,-40%);height:calc(var(--H)*1.25);min-width:100%;object-fit:cover;display:block}
 @media (max-aspect-ratio:96/100){#still{width:100%;height:auto}}
 #view{opacity:0;transition:opacity .7s;touch-action:none;cursor:grab;outline-offset:-4px}
 #view.grab{cursor:grabbing}
@@ -724,7 +728,7 @@ function buildBike() {
 'use strict';
 // ── GLSL ES 3.00 셰이더 ──
 const GL_HEAD = `#version 300 es
-precision highp float; precision highp int; precision highp sampler2DShadow;
+precision highp float; precision highp int; precision highp sampler2D; precision highp sampler2DShadow;
 layout(std140) uniform Frame {
   mat4 uVP, uSh0, uSh1;
   vec4 uCam;     // 카메라 위치, 시각(초)
@@ -753,7 +757,14 @@ float sq(float x){return x*x;}
 
 // 하늘빛·안개·그림자·조명: 모든 표면이 같은 하늘을 나눠 쓴다
 const GL_LIGHT = `
-uniform sampler2DShadow uShadow0, uShadow1;
+#ifdef SOFT
+#define SHADOW sampler2D
+float lit(sampler2D m,vec3 a){return step(a.z,texture(m,a.xy).r);} // 그림자 비교를 못 하는 기기에서는 깊이를 읽어 직접 견준다
+#else
+#define SHADOW sampler2DShadow
+float lit(sampler2DShadow m,vec3 a){return texture(m,a);}
+#endif
+uniform SHADOW uShadow0, uShadow1;
 vec3 sky(vec3 d){
   float h=clamp(d.y,0.,1.);
   vec3 c=mix(uHor.rgb,uZen.rgb,1.-pow(1.-h,uZen.w));
@@ -768,9 +779,9 @@ vec3 env(vec3 r,float ro){
   return mix(g,s,smoothstep(-e,e,r.y+.02));
 }
 float ign(vec2 p){return fract(52.9829189*fract(dot(p,vec2(.06711056,.00583715))));}
-float tap(sampler2DShadow m,vec3 a,float r){
+float tap(SHADOW m,vec3 a,float r){
   float t0=ign(gl_FragCoord.xy)*6.2831,s=0.;
-  for(int i=0;i<12;i++){float k=sqrt((float(i)+.5)/12.),t=float(i)*2.39996+t0;s+=texture(m,vec3(a.xy+vec2(cos(t),sin(t))*k*r,a.z));}
+  for(int i=0;i<12;i++){float k=sqrt((float(i)+.5)/12.),t=float(i)*2.39996+t0;s+=lit(m,vec3(a.xy+vec2(cos(t),sin(t))*k*r,a.z));}
   return s/12.;
 }
 float shadow(vec3 p,vec3 n,float push){
@@ -1118,6 +1129,7 @@ class Renderer {
     this.fmt = this.float ? [gl.RGBA16F, gl.RGBA, gl.HALF_FLOAT] : [gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE];
     const smp = gl.getInternalformatParameter(gl.RENDERBUFFER, this.fmt[0], gl.SAMPLES);
     this.samples = smp && smp.length ? Math.min(4, Math.max(...smp)) : 0;
+    this.soft = !this._compares();
     this.progs = {};
     const P = (k, vs, fs, d = []) => this.progs[k] = this._prog(k, vs, fs, d);
     const L = GL_LIGHT;
@@ -1134,17 +1146,28 @@ class Renderer {
     this.frame = new Float32Array(108); this.ubo = gl.createBuffer();
     gl.bindBuffer(gl.UNIFORM_BUFFER, this.ubo); gl.bufferData(gl.UNIFORM_BUFFER, this.frame.byteLength, gl.DYNAMIC_DRAW); gl.bindBufferBase(gl.UNIFORM_BUFFER, 0, this.ubo);
     this.empty = gl.createVertexArray();
-    this.shadows = [2048, 2048].map(n => {
-      const t = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, t); gl.texStorage2D(gl.TEXTURE_2D, 1, gl.DEPTH_COMPONENT24, n, n);
-      for (const [a, b] of [[gl.TEXTURE_MIN_FILTER, gl.LINEAR], [gl.TEXTURE_MAG_FILTER, gl.LINEAR], [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE], [gl.TEXTURE_COMPARE_MODE, gl.COMPARE_REF_TO_TEXTURE], [gl.TEXTURE_COMPARE_FUNC, gl.LEQUAL]]) gl.texParameteri(gl.TEXTURE_2D, a, b);
-      const fb = gl.createFramebuffer(); gl.bindFramebuffer(gl.FRAMEBUFFER, fb); gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.TEXTURE_2D, t, 0);
-      gl.drawBuffers([gl.NONE]); gl.readBuffer(gl.NONE);
-      return { t, fb, n };
-    });
+    this.shadows = [2048, 2048].map(n => this._shadowMap(n));
     this.w = this.h = 0;
   }
+  _shadowMap(n) {
+    const gl = this.gl, f = this.soft ? gl.NEAREST : gl.LINEAR, t = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, t); gl.texStorage2D(gl.TEXTURE_2D, 1, gl.DEPTH_COMPONENT24, n, n);
+    for (const [a, b] of [[gl.TEXTURE_MIN_FILTER, f], [gl.TEXTURE_MAG_FILTER, f], [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE], [gl.TEXTURE_COMPARE_MODE, this.soft ? gl.NONE : gl.COMPARE_REF_TO_TEXTURE], [gl.TEXTURE_COMPARE_FUNC, gl.LEQUAL]]) gl.texParameteri(gl.TEXTURE_2D, a, b);
+    const fb = gl.createFramebuffer(); gl.bindFramebuffer(gl.FRAMEBUFFER, fb); gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.TEXTURE_2D, t, 0);
+    gl.drawBuffers([gl.NONE]); gl.readBuffer(gl.NONE);
+    return { t, fb, n };
+  }
+  // 그림자 비교를 제대로 하는 기기인지 시험한다. 아이폰 시뮬레이터는 늘 '그늘'이라고 답해 화면이 어두워진다
+  _compares() {
+    const gl = this.gl, m = this._shadowMap(4), px = new Uint8Array(4), p = gl.createProgram();
+    for (const [t, src] of [[gl.VERTEX_SHADER, 'void main(){gl_Position=vec4(vec2((gl_VertexID<<1)&2,gl_VertexID&2)*2.-1.,0.,1.);}'], [gl.FRAGMENT_SHADER, 'precision highp float;precision highp sampler2DShadow;uniform sampler2DShadow uS;out vec4 o;void main(){o=vec4(texture(uS,vec3(.5,.5,.3)),texture(uS,vec3(.5,.5,.7)),0.,1.);}']]) { const x = gl.createShader(t); gl.shaderSource(x, '#version 300 es\n' + src); gl.compileShader(x); gl.attachShader(p, x); gl.deleteShader(x); }
+    gl.linkProgram(p);
+    gl.clearDepth(.5); gl.clear(gl.DEPTH_BUFFER_BIT); gl.clearDepth(1); gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    const v = gl.createVertexArray(); gl.bindVertexArray(v); gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, m.t); gl.useProgram(p); gl.viewport(0, 0, 1, 1); gl.drawArrays(gl.TRIANGLES, 0, 3); gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px);
+    gl.bindVertexArray(null); gl.deleteVertexArray(v); gl.useProgram(null); gl.deleteProgram(p); gl.deleteTexture(m.t); gl.deleteFramebuffer(m.fb);
+    return px[0] > 200 && px[1] < 50;
+  }
   _prog(name, vs, fs, defs) {
-    const gl = this.gl, d = defs.map(x => `#define ${x}\n`).join(''), [h0, ...rest] = GL_HEAD.split('\n'), head = h0 + '\n' + d + rest.join('\n');
+    const gl = this.gl, d = (this.soft ? '#define SOFT\n' : '') + defs.map(x => `#define ${x}\n`).join(''), [h0, ...rest] = GL_HEAD.split('\n'), head = h0 + '\n' + d + rest.join('\n');
     const sh = (t, s) => { const x = gl.createShader(t); gl.shaderSource(x, head + s); gl.compileShader(x); return x; };
     const p = gl.createProgram(), a = sh(gl.VERTEX_SHADER, vs), b = sh(gl.FRAGMENT_SHADER, fs);
     gl.attachShader(p, a); gl.attachShader(p, b); gl.linkProgram(p);
@@ -1960,8 +1983,8 @@ function controls() {
 }
 // 조작 막대가 가리는 만큼 장면과 정지 그림을 함께 올린다
 function fit() {
-  const r = $('bar').getBoundingClientRect(), h = innerHeight, asp = innerWidth / h, css = document.documentElement.style; app.ui = clamp((h - r.top) / h * .80, 0, .42) * (r.width > innerWidth * .8 || h < 700 ? 1 : .8);
-  css.setProperty('--up', app.ui * 50 + 'vh'); css.setProperty('--side', (asp > .96 ? (1 - smooth(1, 1.5, asp)) * 4.83 : 0) + 'vh');
+  const r = $('bar').getBoundingClientRect(), h = canvas.clientHeight, asp = innerWidth / h, css = document.documentElement.style; app.ui = clamp((h - r.top) / h * .80, 0, .42) * (r.width > innerWidth * .8 || h < 700 ? 1 : .8);
+  css.setProperty('--up', app.ui * h / 2 + 'px'); css.setProperty('--side', (asp > .96 ? (1 - smooth(1, 1.5, asp)) * 4.83 : 0) * h / 100 + 'px');
 }
 const ro = new ResizeObserver(fit); ro.observe($('bar')); ro.observe(document.documentElement); fit();
 
